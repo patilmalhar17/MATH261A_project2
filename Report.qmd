@@ -1,0 +1,283 @@
+---
+title: "Environmental Factors, Socioeconomic Conditions, and Asthma Rates Across California"
+author: "Malhar Patil"
+thanks: "Project repository available at: [https://github.com/patilmalhar17/MATH261A_project2](https://github.com/patilmalhar17/MATH261A_project2)."
+date: 12/14/2026
+date-format: long
+abstract: "Asthma rates may vary across communities because of differences in pollution and socioeconomic conditions. This report examines how PM2.5 pollution, traffic related pollution, poverty, unemployment, educational disadvantage, and housing burden are associated with asthma rates across California census tracts. Using CalEnviroScreen 5.0 data, I analyzed 9,013 census tracts. I fit two multiple linear regression models: one using the original asthma rate and another using the logarithm of the asthma rate. Both models included interaction terms between pollution and poverty. The original model performed better in train-test validation compared to the log-transformed one. The original model had an RMSE and MAE of $15.784$ and $11.681$ respectively compared to an RMSE and MAE of $16.668$ and $11.886$ in the log-transformed model. Diagnostic plots were used to assess the assumptions of the regression model. These plots provided mixed evidence so the original model was selected."
+format: pdf
+number-sections: true
+bibliography: references.bib
+header-includes:
+  \usepackage{float}
+  \floatplacement{figure}{H}
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+```{r}
+#| include: false
+#| warning: false
+#| message: false
+library(tidyverse)
+library(janitor)
+library(broom)
+library(knitr)
+
+theme_set(theme_minimal())
+
+options(scipen = 999)
+```
+
+# Introduction
+
+Asthma is a health condition that affects the lungs and can make breathing more difficult [@cdc_asthma]. Asthma rates may vary across communities because of differences in environmental conditions and socioeconomic circumstances. For example, communities with higher levels of air pollution may experience higher asthma rates due to greater exposure to pollutants. Socioeconomic conditions may also be related to asthma because they can influence exposure to pollution and access to healthcare. 
+
+This study examines several potential environmental and socioeconomic factors. PM2.5 measures the amount of airborne pollution particles that are less than 2.5 micrometers in diameter [@epa_pm_basics]. A higher value of this factor represents greater PM2.5 pollution. Traffic pollution measures pollution associated with traffic, so a higher value represents greater traffic-related pollution. Poverty measures the percentage of people living below the poverty level, unemployment measures the percentage of the workforce that is unemployed, and educational disadvantage measures the percentage of adults with less than a high school education. Housing burden represents the share of households experiencing housing disadvantage [@oehha_housing_burden]. This study investigates the following research question: How are environmental pollution and socioeconomic conditions associated with asthma rates in California?
+
+In addition to examining individual associations between these factors and asthma rates, I examine whether the relationship between pollution and asthma differs depending on poverty level. This is done by including interaction terms between the pollution and poverty variables. For example, the relationship between PM2.5 pollution and asthma may not be the same in low-poverty and high-poverty areas.
+
+The analysis was conducted in R [@r_core_team]. To answer my research question, I use data from CalEnviroScreen 5.0 for California census tracts to fit multiple linear regression models. I compare a model using the original asthma rate with a model using the logarithm of asthma rate. The log transformation is introduced because asthma rates are skewed with some census tracts having much higher rates than others. I also use a train-test validation to compare how accurate the two models predict asthma rates on data that was not used to fit them.
+
+# Data
+
+## Data source and observational units
+
+The data come from CalEnviroScreen 5.0, which is a dataset that combines environmental health and demographic information to describe population and pollution characteristics across communities in California [@oehha_calenviroscreen]. The data are organized by census tract so different areas of California can be compared. The observational units are California census tracts. Each row represents one census tract, and each tract has values for environmental, health, and socioeconomic variables. 
+
+```{r load-data}
+#| warning: false
+#| message: false
+#| echo: false
+
+ces_data <- read_csv("calenviroscreen_data.csv")
+```
+
+## Variables
+
+The response variable used in this analysis is `asthma` which is the estimated asthma rate for each census tract. The predictor variables are:
+
+- `pm`: estimated PM2.5 pollution level. Higher values represent greater exposure.
+- `traffic`: estimated pollution burden related to traffic. Higher values represent greater pollution associated with traffic.
+- `pov`: percentage of the population living below the poverty level. Higher values represent a percentage of the tract's population living in poverty.
+- `unemp`: percentage of the workforce that is unemployed. Higher values represent a larger share of the tract's labor force population that are unemployed.
+- `edu`: percentage of adults with less than a high school education. Higher values represent a larger proportion of adults with less education.
+- `housingB`: percentage of households experiencing housing burden. Higher values represent a larger share of households experiencing housing burden.
+
+The environmental, health, and socioeconomic variables are estimates for each tract. They are not measurements from each individual resident. Therefore, this analysis describes relationships between census tracts and cannot determine whether pollution causes asthma on the individual level.
+
+```{r select-variables}
+#| echo: false
+#| warning: false
+#| message: false
+
+analysis_data <- ces_data |> select(tract, county, ACS2024Pop, asthma, pm, traffic, pov, unemp, edu, housingB)
+og_n_obs <- nrow(analysis_data)
+
+analysis_data <- analysis_data |> drop_na(asthma, pm, traffic, pov, unemp, edu, housingB)
+n_obs <- nrow(analysis_data)
+```
+
+The original dataset contains `r og_n_obs` census tracts. After removing observations with missing values in the variables used for the analysis, `r n_obs` tracts remained. Each row represents a different census tract. While removing tracts with missing data could introduce bias, fitting the regression models requires non-missing data.
+
+Each observation is a separate census tract, however these observations may not be statistically independent. Neighboring tracts may have similar socioeconomic characteristics and pollution levels. This spatial dependence introduces a limitation in the analysis. 
+
+## Descriptive statistics
+
+```{r descriptive-statistics}
+#| tbl-cap: "Summary statistics for variables used in the analysis."
+#| echo: false
+
+descriptive_stats <- analysis_data |>
+  summarise(across(c(asthma, pm, traffic, pov, unemp, edu, housingB),
+      list(mean = ~ mean(.x), sd = ~ sd(.x), minimum = ~ min(.x), maximum = ~ max(.x)))) |> pivot_longer(cols = everything(), names_to = c("variable", "statistic"), 
+    names_sep = "_(?=[^_]+$)", values_to = "value") |> pivot_wider(names_from = statistic, values_from = value)
+
+kable(descriptive_stats, digits = 2, col.names = c("Variable", "Mean", "Standard Deviation", "Minimum", "Maximum"))
+```
+
+The average asthma rate across the census tracts was $38.35$, however the standard deviation was $18.57$ which suggests that the rates varied largely. This is also suggested by the minimum and the maximum of the variable, which was 6.44 and 233.45 respectively. The average PM2.5 value was $8.92$, while traffic pollution had a mean of $621.56$ and a very large standard deviation of $547.69$. On average, $27.89\%$ of the population in a tract lived in poverty while average unemployment percentage was $6.77\%$. The average percentage of adults in a tract with less than a high school education was $15.84\%$ and on average, $17.77\%$ live with housing burden. 
+
+```{r variable-distributions}
+#| fig-cap: "Distributions of the asthma, pollution, and socioeconomic variables."
+#| warning: false
+#| echo: false
+
+analysis_data |>
+  pivot_longer(cols = c(asthma, pm, traffic, pov, unemp, edu, housingB), names_to = "variable", values_to = "value") |>
+  ggplot(aes(x = value)) + geom_histogram(bins = 30, color = "white") + facet_wrap(~ variable, scales = "free") + labs(x = "Value", y = "Number of census tracts")
+```
+
+The histograms show that most of the variables are right-skewed rather than normally distributed. Asthma rates, traffic pollution, poverty, unemployment, educational disadvantage, and housing burden are concentrated at lower values, with a smaller number of tracts having higher rates. The asthma rate histogram suggests that a small number of tracts have much higher asthma rates than others. PM2.5 is more evenly distributed compared to the other variables however it is not perfectly symmetric. These histograms describe the distributions of each variable. The predictors do not need to be normally distributed, instead the residuals of the models should be.
+
+# Methods
+
+## Regression models
+
+```{r prepare-analysis-data}
+#| echo: false
+#| warning: false
+#| message: false
+
+analysis_data <- analysis_data |>
+  filter(!is.na(asthma), !is.na(pm), !is.na(traffic), !is.na(pov), !is.na(unemp), !is.na(edu), !is.na(housingB)) |>
+  mutate(log_asthma = log(asthma), pm_c = pm - mean(pm), traffic_c = traffic - mean(traffic), pov_c = pov-mean(pov), unemp_c = unemp - mean(unemp), edu_c = edu - mean(edu), housingB_c = housingB - mean(housingB))
+```
+
+The response variable was the asthma rate for each census tract. I fit two multiple linear regression models. The first model used the original asthma rate, while the second model used the logarithm of the asthma rate. Before fitting the models, the predictors were centered by subtracting their means. Centering does not change the general relationship between the predictors and asthma but it makes the coefficients easier to interpret.
+
+The original-response model was:
+
+$$ \begin{aligned} \text{Asthma}_i ={}& \beta_0 + \beta_1 PM_{c,i} + \beta_2 Traffic_{c,i} + \beta_3 Poverty_{c,i} \\ &+ \beta_4 Unemployment_{c,i} + \beta_5 Education_{c,i} + \beta_6 HousingBurden_{c,i} \\ &+ \beta_7(PM_{c,i} \times Poverty_{c,i}) + \beta_8(Traffic_{c,i} \times Poverty_{c,i}) + \epsilon_i \end{aligned}$$
+
+The log-response model was:
+
+$$ \begin{aligned} \log(\text{Asthma}_i) ={}& \beta_0 + \beta_1 PM_{c,i} + \beta_2 Traffic_{c,i} + \beta_3 Poverty_{c,i} \\ &+ \beta_4 Unemployment_{c,i} + \beta_5 Education_{c,i} + \beta_6 HousingBurden_{c,i} \\ &+ \beta_7(PM_{c,i} \times Poverty_{c,i}) + \beta_8(Traffic_{c,i} \times Poverty_{c,i}) + \epsilon_i \end{aligned}$$
+In the original-response model, a coefficient represents the expected change in asthma rate with a one-unit increase in a predictor holding the other predictors constant. In the log-response model, a coefficient represents a proportional change in asthma rate. A coefficient of $\beta$ can be converted into a percentage change using: 
+
+$$100(\exp(\beta)-1)\%.$$
+The interaction terms were included to determine whether the association between pollution and asthma differs between poverty levels. 
+
+## Train-test validation
+
+To evaluate how well the models predict asthma rates for census tracts, I divided the data into a training set and a testing set. The training set contained $80\%$ of the observations while the testing set contained the remaining $20\%$. The models were fitted using only the training data. After fitting the models, I used them to predict asthma rates for the testing observations. The log-model predictions were converted back to the original asthma rate scale before comparing them with the observed asthma rates. I compared the predictive performance of the models using root mean squared error (RMSE) and mean absolute error (MAE). Smaller values of these measures indicate better predictive performance.
+
+```{r train-test-split}
+#| echo: false
+#| output: false
+
+set.seed(123)
+train_index <- sample(1:nrow(analysis_data), size = 0.80 * nrow(analysis_data))
+
+train_data <- analysis_data[train_index, ]
+test_data <- analysis_data[-train_index, ]
+```
+
+```{r training-models}
+#| echo: false
+
+train_original_model <- lm(asthma ~ pm_c * pov_c + traffic_c * pov_c + unemp_c + edu_c + housingB_c, data = train_data)
+
+train_log_model <- lm(log_asthma ~ pm_c * pov_c + traffic_c * pov_c + unemp_c + edu_c + housingB_c, data = train_data)
+```
+
+```{r test-predictions}
+#| echo: false
+
+original_predictions <- predict(train_original_model, newdata = test_data)
+
+log_predictions <- predict(train_log_model, newdata = test_data)
+
+log_predictions_original_scale <- exp(log_predictions)
+```
+
+After comparing the predictive performance of the two models, I refitted both models using the full dataset. I used the full-data models for the final coefficient estimates and diagnostic plots. The diagnostic plots examined residuals versus fitted values, Q-Q plots, scale-location plots, and residuals versus leverage. These plots were used to check whether the relationship between the predictors and asthma rate was approximately linear, whether the variance of the residuals was constant, whether the residuals were approximately normally distributed, and whether any observations had unusually high influence. 
+
+```{r final-models}
+#| echo: false
+
+original_model <- lm(asthma ~ pm_c * pov_c + traffic_c * pov_c + unemp_c + edu_c + housingB_c, data = analysis_data)
+
+log_model <- lm(log_asthma ~ pm_c * pov_c + traffic_c * pov_c + unemp_c + edu_c + housingB_c, data = analysis_data)
+```
+
+# Results
+
+## Regression coefficient results
+
+```{r original-model}
+#| echo: false
+
+tidy(original_model, conf.int = TRUE) |>
+  select(term, estimate, std.error, statistic, p.value, conf.low, conf.high) |> 
+  mutate(p.value = ifelse(p.value < 0.001, "<0.001", sprintf("%.3f", p.value))) |>
+  kable(digits = 5, col.names = c("Term", "Estimate", "Standard error", "Statistic", "p-value", "Lower 95% CI", "Upper 95% CI"), caption = "Regression results for the original asthma rate model")
+```
+
+The original-response model estimates changes in the asthma rate while holding the other predictors constant. Because the model includes interaction terms, the pollution coefficients are interpreted together with the poverty interaction terms.
+
+The PM2.5 coefficient was $-0.2627$. This tells us that at the average poverty level, a one-unit increase in PM2.5 is associated with a $0.2627$ unit decrease in asthma rate. The PM2.5 and poverty interaction term was $-0.0286$ which suggests that for every one-percent increase in poverty above its average value, the PM2.5 association decreased by $0.0286$. Due to this coefficient being statistically significant, the relationship between PM2.5 and asthma was not constant across different poverty levels.
+
+The traffic pollution coefficient was $-0.0004$ which suggests that at the average poverty level, a one unit increase in traffic pollution was associated with a very small decrease in asthma rate. However, since the p-value was $0.160$, this association was not statistically significant at the $0.05$ level. The traffic and poverty interaction term was statistically significant, however, and positive. This represents that the relationship between traffic pollution and asthma differed between lower-poverty and higher-poverty areas. 
+
+The unemployment coefficient was $0.3506$ and the educational disadvantage coefficient was $0.3634$. These coefficients were both statistically significant and they suggest that unemployment was associated with higher asthma rates holding all other variables constant. The same can be said about educational disadvantage. However, the housing burden coefficient was $-0.051$ which represents that a one unit increase in housing burden was associated with $0.051$ decrease in asthma rate holding all other predictors. 
+
+The coefficients for poverty, unemployment, educational disadvantage, and housing burden describe their associations with asthma after holding the other predictors in the model constant. 
+
+```{r log-model}
+#| echo: false
+
+tidy(log_model, conf.int = TRUE) |>
+  select(term, estimate, std.error, statistic, p.value, conf.low, conf.high) |>
+  mutate(p.value = ifelse(p.value < 0.001, "<0.001", sprintf("%.3f", p.value))) |>
+  kable(digits = 5, col.names = c("Term", "Estimate", "Standard error", "Statistic", "p-value", "Lower 95% CI", "Upper 95% CI"), caption = "Regression results for the log-transformed asthma rate model.")
+```
+
+The log-transformed model uses the logarithm of the asthma rate as the response. This transformation was used because the asthma rate distribution contains a smaller number of tracts having higher asthma rates. In this model, a coefficient represents a change in proportion for asthma rate. The PM2.5 coefficient was $0.0022$ which on the average poverty level corresponds to:
+
+$$100(\exp(0.0022) - 1) \approx 0.22\%$$
+
+Therefore, a one unit increase in PM2.5 is associated with a $0.22\%$ increase in asthma rate. However, the p-value was $0.405$ which implies that this coefficient was not statistically significant. The interaction coefficient for PM2.5 and poverty was $-0.0011$ which means that for every one percent increase in poverty above its average level, the PM2.5 percentage association decreased by about $0.11\%$. 
+
+The unemployment coefficient was $0.0070$. A one percent increase in unemployment was related to a $0.70\%$ increase in asthma rate holding the other variables constant. The educational disadvantage coefficient was largest at  $0.0113$. A one percent increase in adults with less than a high school education was associated with a $1.13\%$ increase in asthma rate. Like the original model, the housing burden coefficient was negative. 
+
+The original model had an adjusted $R^2$ of `r round(summary(original_model)$adj.r.squared, 3)`. This means that the model explained approximately `r round(summary(original_model)$adj.r.squared * 100, 1)`$\%$ of the variation in the original asthma rate after accounting for the predictors. The log-transformed model had an adjusted $R^2$ of approximately `r round(summary(log_model)$adj.r.squared, 3)`. The log-transformed model explained approximately `r round(summary(log_model)$adj.r.squared * 100, 1)`$\%$ of the variation in log asthma rates. 
+
+## Prediction results
+
+```{r prediction-results}
+#| echo: false
+
+rmse <- function(actual, predicted) {
+  sqrt(mean((actual - predicted)^2))
+}
+
+mae <- function(actual, predicted) {
+  mean(abs(actual - predicted))
+}
+
+prediction_results <- tibble(model = c("Original asthma rate model", "Log-transformed asthma rate model"), RMSE = c(rmse(test_data$asthma, original_predictions), rmse(test_data$asthma, log_predictions_original_scale)), MAE = c(mae(test_data$asthma, original_predictions), mae(test_data$asthma, log_predictions_original_scale)))
+
+kable(prediction_results, digits = 3, caption = "Prediction errors on the testing data")
+```
+
+The original asthma rate model produced an RMSE of `r round(prediction_results$RMSE[1], 3)` and an MAE of `r round(prediction_results$MAE[1], 3)`. The log-transformed model had an RMSE of `r round(prediction_results$RMSE[2], 3)` and an MAE of `r round(prediction_results$MAE[2], 3)`. Both RMSE and MAE measure prediction error. The RMSE gives more weight to larger errors while MAE represents average absolute difference btween predicted and observed rates. Since the original model produced lower values of RMSE and MAE, this model was better at predictions on the testing data.
+
+## Model diagnostics
+
+```{r original-diagnostics}
+#| fig-cap: "Diagnostic plots for the original asthma rate model"
+#| echo: false
+
+par(mfrow = c(2, 2))
+plot(original_model)
+par(mfrow = c(1, 1))
+```
+
+```{r log-diagnostics}
+#| fig-cap: "Diagnostic plots for the log-transformed asthma rate model"
+#| echo: false
+
+par(mfrow = c(2, 2))
+plot(log_model)
+par(mfrow = c(1, 1))
+```
+
+The residuals-versus-fitted plot does not show any discernible pattern although some observations have unusually large residuals. The scale-location plot shows a slight upward trend suggesting that residual variation may increase for larger fitted asthma rates. There is some evidence of nonconstant variance, but the pattern is not very strong. The Q-Q plot also shows deviations from the straight line at its tails which indicates that some residuals may be abnormally large. The log-transformed model's Q-Q plot was closer to a straight line, although deviations remained. However, the residual plot did show a clear curved pattern. This shows that the log transformation may have introduced some non linearity relationship between asthma rate and the predictors. The log transformation improved with the normality of the residuals but suggested less constant variation of residuals. Because the original response model had lower prediction errors, it was selected as the final model. 
+
+# Discussion
+
+This study looked at different environmental and socioeconomic conditions and how these were associated with asthma rates across California census tracts. Using data from CalEnviroScreen5 .0, I analyzed PM2.5 pollution, traffic-related pollution, poverty, unemployment, educational disadvantage, housing burden, and interactions between poverty and pollution. 
+
+The results showed that socioeconomic variables were associated with asthma rates. In the original model, a one percent increase in unemployment was associated with a $0.351$ unit increase in asthma rate. Also, a one percent increase in adults with less than a high school education was associated with a $0.363$ increase in asthma rate. Poverty was positively associated with asthma rates as well. These suggest that census tracts with worse socioeconomic conditions tended to have higher estimated asthma rates after holding other variables in the model constant. 
+
+At the average poverty level, a one unit increase in PM2.5 was associated with a $0.263$ unit decrease in asthma rate in the original model. This association was statistically significant, however this was different from the expected positive relationship. This negative association may be due to other factors. For example, PM2.5 may not perfectly represent pollution exposure. Therefore, this result should be viewed as association rather than a causal effect. This was also seen in housing burden because it had a negative association with asthma rates even when a positive association was expected. The interaction term between PM2.5 and poverty was negative meaning that the PM2.5 association became more negative as poverty increased. The traffic pollution coefficient was not statistically significant. However, the positive traffic and poverty interaction term indicated that traffic pollution became more positive as poverty increased.
+
+The original and log-transformed models provided different results when evaluated. The log-transformed model explained more variation at approximately $29.3\%$ while the original model explained $25.9\%$ of the variation in asthma rates. The original model performed better in the train-test validation. Its RMSE was $15.784$ and its MAE was $11.681$ compared to the RMSE of $16.668$ and MAE of $11.886$ for the log-transformed model. The diagnostic plots provided mixed evidence about the two models. The original model did not show a strong pattern in the residuals-versus-fitted plot. However, its Q-Q plot showed deviations from the reference line at the tails which indicated non-normality of the residuals. The log-transformed model had a Q-Q plot closer to the reference line but its residuals-versus-fitted plot showed a more noticeable pattern. However, because of the better predictive performance for the original model, I selected it as the final model for this analysis.
+
+There were several limitations to this study. First, all variables were measured at the census-tract level instead of an individual level. Relationships observed in census tracts do not apply to every person living in a specific tract. Second, other factors may paint a better picture in understanding the relationship of asthma, pollution, and socioeconomic factors. These factors could be things like air quality, healthcare access and smoking. Third, neighboring census tracts may not be statistically independent. Neighboring communities can have similar pollution levels, socioeconomic characteristics and asthma rates. Another limitation is the fact that $93$ census tracts were removed because of missing values. These tracts may have been significant for the analysis.
+
+Future research could use spatial regression methods to account for the spatial dependence of neighboring tracts. Data from several years could also be used to examine whether changes in pollution are associated with changes in asthma rates over time. Instead of census tracts, individual health data would provide a stronger way to study the relationship. Additional variables such as healthcare access, smoking and age may explain associations with asthma better.
+
+# References
