@@ -22,4 +22,8 @@ https://data.ca.gov/%40california-office-of-environmental-health-hazard-assessme
 
 ## External resources
 
+I used R and the tidyverse, janitor, broom and knitr packages for data visualization and analysis. I used an LLM for help formatting the visualizations, specific R code, debugging R code, understanding the definitions of a few of the variables and to check grammatical errors in my report. The research question, analysis decisions, code, and final written report were completed and reviewed by me.
+
 ## Dataset license
+
+No explicit dataset license was identified on the California Open Data page.
